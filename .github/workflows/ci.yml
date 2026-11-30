@@ -323,6 +323,12 @@ jobs:
           while IFS= read -r line; do
             echo "::error title=desktop-clippy::${line//'%'/'%25'}"
           done < "$RUNNER_TEMP/clippy-ann.txt"
+          {
+            echo "### 桌面壳 clippy 失败明细（Linux runner）"
+            echo '```'
+            head -60 "$RUNNER_TEMP/clippy-ann.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           tail -40 "$log"
           exit 1
       # 壳层单测是 34 条「载体＝壳层命令」用例的执行位置（用例覆盖映射表），
@@ -342,6 +348,12 @@ jobs:
           while IFS= read -r line; do
             echo "::error title=desktop-test::${line//'%'/'%25'}"
           done < "$RUNNER_TEMP/ann.txt"
+          {
+            echo "### 桌面壳单测失败明细"
+            echo '```'
+            head -60 "$RUNNER_TEMP/ann.txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
           tail -40 "$log"
           exit 1
 
