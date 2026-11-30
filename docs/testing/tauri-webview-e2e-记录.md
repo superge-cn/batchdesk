@@ -164,8 +164,15 @@ T v1.13 §6.2 的 S-A 要求「拖入文件」，原前端没有实现（已提�
 `__TAURI_INTERNALS__.metadata`，会让所有组件测试在加载期炸，改为 effect 内动态 import；
 ② 首次启动 Vite 会预构建这个新依赖并自动 reload，e2e 第一次跑会超时，复跑即绿。
 
-**未自动化**：真实 OS 拖放动作（需要 GUI 层模拟 WM_DROPFILES），目前验证的是
-「事件带路径进来 → 字段落值 → 旧计划失效」这条链路，不是鼠标拖动手势本身。
+**已验证（脚本内常驻用例）**：`scripts/e2e-tauri.mjs` 新增 `dragDropScenario()`，
+走「切到换行转换 → 计算字段物理像素落点 → 注入 `tauri://drag-drop` → 断言路径落进
+`textarea#c02-files`」。实测 4/4 PASS（2026-12-01，`PASS drag-and-drop event -> field`）。
+
+**未自动化**：真实 OS 拖放动作（需要 GUI 层模拟 WM_DROPFILES），脚本覆盖的是
+「事件带路径进来 → 落点归属 → 字段落值」链路，不是鼠标拖动手势本身。
+
+**新增前置**：UiState 会记住上次视图，跑过功能页用例后重启会落在该页而不是 C09；
+脚本在启动后先检测 `input#root`，缺失就点回「重复文件查找」，否则 C09 流程会超时。
 
 ## 八、剩余缺口
 

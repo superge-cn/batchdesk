@@ -255,6 +255,53 @@ async function cancelScenario() {
   }
 }
 
+// 拖放：注入 Tauri 原生 `tauri://drag-drop` 事件，验证「事件带路径 → 按落点归属
+// 字段 → 路径落进输入框」。真实 OS 拖动手势（WM_DROPFILES）无法用 WebDriver 生成，
+// 这条覆盖的是事件之后的产品链路。
+async function dragDropScenario() {
+  const clicked = await execute(`
+    const button = [...document.querySelectorAll("button")].find((item) =>
+      item.textContent.includes("换行转换"));
+    if (button) button.click();
+    return Boolean(button);
+  `);
+  if (!clicked) fail("line-ending view is not reachable");
+  await waitFor(
+    "line-ending fields",
+    'document.querySelector("textarea#c02-files") !== null'
+  );
+  const probe = await execute(`
+    const area = document.querySelector("textarea#c02-files");
+    const rect = area.getBoundingClientRect();
+    return JSON.stringify({
+      dpr: window.devicePixelRatio,
+      x: (rect.left + rect.width / 2) * window.devicePixelRatio,
+      y: (rect.top + rect.height / 2) * window.devicePixelRatio
+    });
+  `);
+  if (!probe) fail("line-ending files field is missing");
+  const { x, y } = JSON.parse(probe);
+  const marker = `drop-e2e-${Date.now()}.txt`;
+  await execute(`
+    return (async () => {
+      await window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
+        event: "tauri://drag-drop",
+        payload: {
+          type: "drop",
+          paths: ["E:\\tmp\\${marker}"],
+          position: { x: ${x}, y: ${y} }
+        }
+      });
+      return true;
+    })();
+  `);
+  await waitFor(
+    "dropped path in field",
+    `document.querySelector("textarea#c02-files").value.includes(${JSON.stringify(marker)})`,
+    10000
+  );
+}
+
 async function revalidationScenario() {
   const root = makeDuplicates(2);
   await planFor(root, 1);
@@ -301,12 +348,28 @@ async function main() {
     'document.querySelectorAll(".storage-path").length > 0 && !document.querySelector(".storage-path").textContent.includes("读取中")'
   );
 
+  // UiState 会记住上次视图：跑过别的用例后重启可能落在功能页上，
+  // 而本脚本的 C09 流程需要扫描输入框。先确保回到「重复文件查找」。
+  const onScan = await execute('return document.querySelector("input#root") !== null;');
+  if (!onScan) {
+    const back = await execute(`
+      const button = [...document.querySelectorAll("button")].find((item) =>
+        item.textContent.includes("重复文件查找"));
+      if (button) button.click();
+      return Boolean(button);
+    `);
+    if (!back) fail("scan view is not reachable from the persisted view");
+    await waitFor("scan input", 'document.querySelector("input#root") !== null');
+  }
+
   await applyUndoScenario();
   console.log("PASS apply -> undo (WebView, real filesystem)");
   await cancelScenario();
   console.log("PASS cancel mid-apply then confirm rollback via undo (WebView, real filesystem)");
   await revalidationScenario();
   console.log("PASS plan-to-apply content revalidation (WebView, real filesystem)");
+  await dragDropScenario();
+  console.log("PASS drag-and-drop event -> field (WebView)");
 
   fs.mkdirSync(path.dirname(screenshotPath), { recursive: true });
   const screenshot = await request("GET", `${sessionPath()}/screenshot`);
