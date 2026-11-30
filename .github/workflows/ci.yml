@@ -317,7 +317,12 @@ jobs:
       # 壳层单测是 34 条「载体＝壳层命令」用例的执行位置（用例覆盖映射表），
       # 只 check 不跑测试会让这些证据永远只有本地口径。
       - name: 桌面壳单元测试（任务队列/预检门/恢复/日志）
-        run: cargo test --manifest-path src-tauri/Cargo.toml
+        # `--no-fail-fast` 让所有失败一次暴露；`tail` 只为把失败摘要顶到日志末尾，
+        # 便于 CI 注解直接显示用例名与 left/right（此前注解只有 exit code 101）。
+        # `pipefail` 保证退出码仍是 cargo test 的，不被 tail 吞掉。
+        run: |
+          set -o pipefail
+          RUST_BACKTRACE=1 cargo test --manifest-path src-tauri/Cargo.toml --no-fail-fast 2>&1 | tail -120
 
   # ── ⑥ 性能基准（仅主分支；与基线对比，超阈值失败）────────────────
   bench:
