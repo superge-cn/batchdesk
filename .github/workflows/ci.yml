@@ -308,12 +308,23 @@ jobs:
       # 因为 lint job 的 ubuntu 没装 WebKitGTK，编不了 src-tauri。
       # 2026-11-24 首次试跑为 0 警告，补进门禁防止日后漂移。
       - name: 桌面壳 clippy（零容忍）
-        # 2026-11-30 实测：Linux runner 上该步退出码 101，Annotations 只有
-        # "1 error"，job 日志需仓库管理权限才能下载；本地 Windows 同命令 0 警告。
-        # 在拿到日志前先「只报告不阻断」，避免整条 CI 长期红而无人看；
-        # **取证后必须去掉 continue-on-error 改回阻断**（台账 A3-27）。
+        # 2026-11-30：Linux runner 与本地 Windows 结论不一致（本地 0 警告），
+        # 匿名只能读到 exit code。失败时把 lint 首行与 `-->` 定位行转成 `::error::`
+        # 注解，先取证再决定是修代码还是修门禁；取证后必须去掉 continue-on-error。
         continue-on-error: true
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+        run: |
+          set -o pipefail
+          log="$RUNNER_TEMP/desktop-clippy.log"
+          if cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings > "$log" 2>&1; then
+            tail -3 "$log"
+            exit 0
+          fi
+          grep -E "^(error|warning)(\[|:)|^ *--> " "$log" > "$RUNNER_TEMP/clippy-ann.txt" || true
+          while IFS= read -r line; do
+            echo "::error title=desktop-clippy::${line//'%'/'%25'}"
+          done < "$RUNNER_TEMP/clippy-ann.txt"
+          tail -40 "$log"
+          exit 1
       # 壳层单测是 34 条「载体＝壳层命令」用例的执行位置（用例覆盖映射表），
       # 只 check 不跑测试会让这些证据永远只有本地口径。
       - name: 桌面壳单元测试（任务队列/预检门/恢复/日志）

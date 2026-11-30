@@ -3150,7 +3150,9 @@ mod tests {
         let temp = TempDir::new();
         let quarantine = temp.0.join("quarantine");
         std::fs::create_dir_all(&quarantine).unwrap();
-        let dead = quarantine.join(".batchdesk-copy-4294967295-1");
+        // 同 platform 的用例：不能用 u32::MAX——POSIX `kill(pid as pid_t, 0)`
+        // 会把它转成 -1（"所有进程"）判为存活，Linux CI 上清理不会发生。
+        let dead = quarantine.join(".batchdesk-copy-999999-1");
         std::fs::write(&dead, b"partial").unwrap();
         let _queue = test_queue(paths_for(&temp), Arc::new(|_event, _payload| {}));
         assert!(!dead.exists(), "启动必须清理上一进程崩溃留下的复制临时文件");
