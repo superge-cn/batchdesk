@@ -331,6 +331,25 @@ button {
   grid-column: 1 / -1;
 }
 
+/* 拖放区：只包住可接受文件/目录的字段；其余字段用 display:contents
+   透传，保留原有 .field.wide 的跨列语义（U v1.3 token，无裸色值/裸间距）。 */
+.field-drop {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: var(--space-2);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius);
+}
+
+.field-drop.wide {
+  grid-column: 1 / -1;
+}
+
+.field-passthrough {
+  display: contents;
+}
+
 .field label {
   color: var(--muted-foreground);
   font-size: var(--text-xs);

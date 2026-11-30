@@ -51,6 +51,7 @@ import {
   type PersistOutcome
 } from "./lib/web/opfsStore";
 import { formatBytes } from "./lib/format";
+import { appendPaths, dropZoneAt } from "./lib/web/fileDrop";
 import { useI18n, type MessageKey } from "./i18n";
 import type { Translate } from "./labels";
 import { dryRunStatusLabel, phaseLabel, stateBadge } from "./labels";
@@ -1096,6 +1097,12 @@ export function FeaturePages({
   const [sandboxAsk, setSandboxAsk] = useState<WebSandboxFacts | null>(null);
   /** 沙箱里是否已有执行痕迹：换输入/换视图时据此决定要不要清空（避免空转调用）。 */
   const sandboxUsed = useRef(false);
+  /** 拖放区的 DOM 句柄：Tauri 原生 drop 事件按物理坐标反查目标字段。 */
+  const dropZones = useRef<Map<string, HTMLElement>>(new Map());
+  const registerDropZone = (field: string) => (el: HTMLElement | null) => {
+    if (el) dropZones.current.set(field, el);
+    else dropZones.current.delete(field);
+  };
   const [plan, setPlan] = useState<PlanDocument | null>(null);
   const [preview, setPreview] = useState<RenamePreview | null>(null);
   const [dryRun, setDryRun] = useState<UndoDryRun | null>(null);
@@ -1126,9 +1133,8 @@ export function FeaturePages({
    * 换输入即让旧计划失效（方案 §7.3）——否则界面上会留着一份按旧文件算出来的
    * 计划，看起来仍然可以执行。
    */
-  const onPickFiles = (field: string, picked: FileList | null) => {
-    const files = Array.from(picked ?? []);
-    setPickedByField((previous) => ({ ...previous, [field]: files }));
+  /** 换输入即让旧计划失效（方案 §7.3）——浏览器选文件与原生拖放共用。 */
+  const invalidateForInput = () => {
     setPlan(null);
     setPlannedForm(null);
     setPlanOrigin("ipc");
@@ -1138,6 +1144,56 @@ export function FeaturePages({
       resetPlanSandbox();
     }
   };
+
+  const onPickFiles = (field: string, picked: FileList | null) => {
+    const files = Array.from(picked ?? []);
+    setPickedByField((previous) => ({ ...previous, [field]: files }));
+    invalidateForInput();
+  };
+
+  /** 桌面拖放：Tauri 给的是原生绝对路径，直接并进该字段的路径文本。 */
+  const onDroppedPaths = (field: string, paths: string[]) => {
+    if (paths.length === 0) return;
+    setForm((previous) => ({
+      ...previous,
+      [field]: appendPaths(previous[field], paths)
+    }));
+    invalidateForInput();
+  };
+
+  useEffect(() => {
+    if (!isTauri()) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    // 动态 import：jsdom 没有 __TAURI_INTERNALS__.metadata，静态 import 会让
+    // 所有组件测试在加载期就炸（实测）。只有真 Tauri 环境才加载这个模块。
+    void import("@tauri-apps/api/webview")
+      .then(({ getCurrentWebview }) => getCurrentWebview())
+      .then((webview) => webview.onDragDropEvent((event) => {
+        if (event.payload.type !== "drop") return;
+        const zones = Array.from(dropZones.current.entries()).map(([field, el]) => ({
+          field,
+          rect: el.getBoundingClientRect()
+        }));
+        const field = dropZoneAt(
+          zones,
+          event.payload.position,
+          window.devicePixelRatio || 1
+        );
+        if (field !== null) onDroppedPaths(field, event.payload.paths);
+      }))
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+    // `onDroppedPaths` 只调用 setState 与 ref-stable 的 reset；不随渲染换引用。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // 换功能页即换输入：浏览器选择的文件与「计划来源」都不跨视图复用
   // （表单 field 仍按既有设计跨视图保留，那是路径文本，与 File 句柄不同）。
@@ -1646,8 +1702,38 @@ const runSandboxApply = async (client: { call: ExecCaller }) => {
             </div>
 
             <div className="field-grid">
-              {(FEATURE_FIELDS[view] ?? []).map((spec) =>
-                spec.kind === "files" && !isTauri() ? (
+              {(FEATURE_FIELDS[view] ?? []).map((spec) => {
+                const acceptsDrop =
+                  spec.kind === "files" ||
+                  spec.kind === "file" ||
+                  spec.kind === "directory" ||
+                  spec.webDirectory === true;
+                return (
+                <div
+                  key={spec.name}
+                  className={
+                    acceptsDrop
+                      ? spec.wide
+                        ? "field-drop wide"
+                        : "field-drop"
+                      : "field-passthrough"
+                  }
+                  data-testid={acceptsDrop ? `drop-zone-${spec.name}` : undefined}
+                  ref={acceptsDrop ? registerDropZone(spec.name) : undefined}
+                  onDragOver={
+                    acceptsDrop ? (event) => event.preventDefault() : undefined
+                  }
+                  onDrop={
+                    acceptsDrop
+                      ? (event) => {
+                          event.preventDefault();
+                          // 桌面走 Tauri 原生路径事件（浏览器 File 没有完整路径）。
+                          if (!isTauri()) onPickFiles(spec.name, event.dataTransfer.files);
+                        }
+                      : undefined
+                  }
+                >
+                {spec.kind === "files" && !isTauri() ? (
                   <div className="field wide" key={spec.name}>
                     <label htmlFor={`${view}-${spec.name}`}>{t(spec.labelKey)}</label>
                     <input
@@ -1661,7 +1747,8 @@ const runSandboxApply = async (client: { call: ExecCaller }) => {
                     <div className="hint">
                       {spec.webHintKey
                         ? t(spec.webHintKey)
-                        : t("feature.field.files.webHint")}
+                        : t("feature.field.files.webHint")}{" "}
+                      {t("feature.field.dropHint")}
                     </div>
                   </div>
                 ) : spec.kind === "file" && !isTauri() ? (
@@ -1677,7 +1764,8 @@ const runSandboxApply = async (client: { call: ExecCaller }) => {
                     <div className="hint">
                       {spec.webHintKey
                         ? t(spec.webHintKey)
-                        : t("feature.field.archive.webHint")}
+                        : t("feature.field.archive.webHint")}{" "}
+                      {t("feature.field.dropHint")}
                     </div>
                   </div>
                 ) : (spec.kind === "directory" || spec.webDirectory === true) &&
@@ -1699,7 +1787,8 @@ const runSandboxApply = async (client: { call: ExecCaller }) => {
                     <div className="hint">
                       {spec.webHintKey
                         ? t(spec.webHintKey)
-                        : t("feature.field.sourceRoot.webHint")}
+                        : t("feature.field.sourceRoot.webHint")}{" "}
+                      {t("feature.field.dropHint")}
                     </div>
                   </div>
                 ) : spec.kind === "textarea" || spec.kind === "files" ? (
@@ -1732,7 +1821,10 @@ const runSandboxApply = async (client: { call: ExecCaller }) => {
                         : undefined
                   )
                 )
-              )}
+                }
+                </div>
+                );
+              })}
             </div>
 
             {stale && (

@@ -152,7 +152,22 @@ tauri-driver --port 4444 --native-driver "E:/tools/msedgedriver/157/msedgedriver
 
 未改动任何产品代码、`src-tauri/tauri.conf.json`、`web/src` 下文件，也未改动主线程统一维护的共享文件。
 
-## 七、剩余缺口
+## 七、拖放补充（2026-11-24 晚）
+
+T v1.13 §6.2 的 S-A 要求「拖入文件」，原前端没有实现（已提请产品裁决，用户确认实现）。
+现文件/目录字段已支持拖放：桌面走 `getCurrentWebview().onDragDropEvent` 的**原生绝对路径**
+（浏览器 `DataTransfer.files` 不含完整路径），按事件的物理像素落点 ÷ `devicePixelRatio`
+反查目标字段；浏览器走标准 `onDrop` + 既有 `onPickFiles`。纯函数（`appendPaths`／
+`dropZoneAt`）与组件级拖放用例已补，vitest 370 项全绿，真 WebView 回归 3/3 PASS。
+
+两个实测坑（留档）：① `@tauri-apps/api/webview` 不能静态 import——jsdom 没有
+`__TAURI_INTERNALS__.metadata`，会让所有组件测试在加载期炸，改为 effect 内动态 import；
+② 首次启动 Vite 会预构建这个新依赖并自动 reload，e2e 第一次跑会超时，复跑即绿。
+
+**未自动化**：真实 OS 拖放动作（需要 GUI 层模拟 WM_DROPFILES），目前验证的是
+「事件带路径进来 → 字段落值 → 旧计划失效」这条链路，不是鼠标拖动手势本身。
+
+## 八、剩余缺口
 
 1. ~~产品缺陷未修~~（**已关闭**）：`task://done.kind` 已改发任务类别（`a5409be`），复跑用例 2 通过。
 2. ~~测试构建要求~~（**已封装**）：`node scripts/build-webview-e2e.mjs` 一条命令搞定，已验证构建后 e2e 仍 3/3 PASS。CI 的 ubuntu runner 没有 Edge/WebView2，不做 CI job。

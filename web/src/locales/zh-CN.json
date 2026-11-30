@@ -356,6 +356,7 @@
   "feature.field.f13.hint": "捕获组用 $1 或 ${name}；后接字母、数字或下划线时要写成 ${1}_（否则会被当成组名）。正则非法或缺捕获引用会在预览期拒绝。",
   "feature.field.file": "源 TXT 文件",
   "feature.field.files": "文件列表（每行一个路径）",
+  "feature.field.dropHint": "也可以把文件或目录拖到这里。",
   "feature.field.files.webHint": "在浏览器内选择本地文件；计划在本机 WASM 中计算，不上传任何内容。",
   "feature.field.filterMode": "选向 keep|drop",
   "feature.field.find": "查找文本",

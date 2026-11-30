@@ -2167,7 +2167,10 @@ mod tests {
         // 临时文件；Journal 与保留期清理都看不见它。启动清理只删写入 PID 已不存在的
         // 文件，保留本进程与其他存活实例的在途临时文件。
         let dir = TempDir::new();
-        let dead = dir.0.join(".batchdesk-copy-4294967295-1");
+        // 不能用 u32::MAX：POSIX `kill(pid as pid_t, 0)` 会把它转成 -1
+        // （"所有进程"），在 Linux 上被判为存活 → CI 里 removed=0 而本地 Windows 绿。
+        // 999999 是合法的 pid_t、且不可能是真实进程。
+        let dead = dir.0.join(".batchdesk-copy-999999-1");
         fs::write(&dead, b"partial").unwrap();
         let live = dir
             .0

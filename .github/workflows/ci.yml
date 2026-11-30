@@ -220,6 +220,10 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+      # 前端用例直接读 fixtures/corpus/Z01,Z02 的真实 zip；test job 生成的产物
+      # 不会自动流到本 job，缺了就是 ENOENT（2026-11-24 CI 实测）。
+      - name: 生成语料（前端用例的真实 zip 夹具）
+        run: python fixtures/corpus/verify_corpus.py --rebuild --hashes
       - name: 构建 WASM 产物（wasm-bindgen 与 Cargo.lock 同版本）
         run: |
           cargo install wasm-bindgen-cli --version 0.2.130 --locked

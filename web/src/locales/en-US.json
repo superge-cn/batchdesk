@@ -356,6 +356,7 @@
   "feature.field.f13.hint": "Use $1 or ${name} for capture groups; when a letter, digit or underscore follows, write ${1}_ (otherwise it is parsed as a group name). An invalid regex or missing capture reference is rejected at preview time.",
   "feature.field.file": "Source TXT file",
   "feature.field.files": "File list (one path per line)",
+  "feature.field.dropHint": "You can also drop files or folders here.",
   "feature.field.files.webHint": "Pick local files in the browser; the plan is computed locally in WASM and nothing is uploaded.",
   "feature.field.filterMode": "Direction keep|drop",
   "feature.field.find": "Find text",

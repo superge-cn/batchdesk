@@ -106,6 +106,30 @@ describe("浏览器形态 C02 真计划（A3-1 纵切）", () => {
     planOperationMock.mockResolvedValue(mockPlan);
   });
 
+  it("浏览器里把文件拖到字段上，与用文件选择器等价（同一条 WASM 计划链）", async () => {
+    const user = userEvent.setup();
+    render(<FeaturePages view="c02" onBack={() => undefined} />);
+
+    const zone = screen.getByTestId("drop-zone-files");
+    // drop 必须 preventDefault，否则浏览器会尝试打开被拖入的文件。
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", {
+      value: { files: [pickFile("dropped.txt", "a" + String.fromCharCode(13, 10) + "b")] }
+    });
+    zone.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+
+    const target = document.querySelector<HTMLInputElement>("#c02-target")!;
+    await user.type(target, "lf");
+    await user.click(screen.getByRole("button", { name: /生成计划预览/ }));
+    await screen.findByRole("heading", { name: "计划预览" });
+
+    expect(callWasm).toHaveBeenCalledTimes(1);
+    const request = callWasm.mock.calls[0][0] as { op: string; payload: string };
+    expect(request.op).toBe("plan_c02");
+    expect(JSON.parse(request.payload).files[0]).toMatchObject({ path: "dropped.txt" });
+  });
+
   it("浏览器里渲染文件选择器，选文件后用 WASM 通道出真计划且执行链可用", async () => {
     const user = userEvent.setup();
     render(<FeaturePages view="c02" onBack={() => undefined} />);
