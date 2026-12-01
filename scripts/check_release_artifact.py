@@ -56,6 +56,32 @@ def pe_symbol_table_pointer(data: bytes) -> int | None:
     return struct.unpack_from("<I", data, coff + 8)[0]
 
 
+def pe_signature_size(data: bytes) -> int | None:
+    """读 PE 的 Certificate Table（数据目录第 4 项）大小；不是 PE 则返回 None。
+
+    只判「有没有签名」，不判签名链是否可信——链校验要靠 `signtool verify /pa`，
+    由 release 工作流在签名后执行；这里不做半吊子验签。
+    """
+    if len(data) < 0x40 or data[:2] != b"MZ":
+        return None
+    pe_offset = struct.unpack_from("<I", data, 0x3C)[0]
+    if pe_offset + 24 > len(data) or data[pe_offset : pe_offset + 4] != b"PE\x00\x00":
+        return None
+    optional = pe_offset + 24
+    magic = struct.unpack_from("<H", data, optional)[0]
+    if magic == 0x20B:  # PE32+
+        directories = optional + 112
+    elif magic == 0x10B:  # PE32
+        directories = optional + 96
+    else:
+        return None
+    entry = directories + 4 * 8
+    if entry + 8 > len(data):
+        return None
+    _offset, size = struct.unpack_from("<II", data, entry)
+    return size
+
+
 def read_denylist(path: Path) -> list[str]:
     items: list[str] = []
     if not path.exists():
@@ -74,6 +100,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=DEFAULT_BINARY)
     parser.add_argument("--denylist", type=Path, default=DEFAULT_DENYLIST)
+    parser.add_argument(
+        "--require-signature",
+        action="store_true",
+        help="要求产物带 Authenticode 签名（Certificate Table 非空）；签名链另由 signtool 校验",
+    )
     args = parser.parse_args()
 
     failed = False
@@ -98,6 +129,19 @@ def main() -> int:
         failed = True
     else:
         ok("符号表已剥离：PointerToSymbolTable = 0")
+
+    # ②b Authenticode 签名：签名模式下必须存在；未签名模式只报告不判红。
+    signature_size = pe_signature_size(data)
+    if args.require_signature:
+        if not signature_size:
+            fail("未签名：Certificate Table 为空（--require-signature）")
+            failed = True
+        else:
+            ok(f"Authenticode 签名存在（证书表 {signature_size} 字节）")
+    elif signature_size:
+        ok(f"Authenticode 签名存在（证书表 {signature_size} 字节）")
+    else:
+        print("INFO 未签名产物：仅限内部验证，不得对外分发（ADR-0002 §4）")
 
     # ③ 调试信息残留（ADR-0002 §3「剥离调试信息」）。
     # 单靠 `[profile.release] strip = "symbols"` 只清符号表，MSVC 链接器仍写入

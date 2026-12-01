@@ -3,12 +3,17 @@
 # ── 定位与边界（重要，先读）──────────────────────────────────────
 # 1) 本工作流**只做**「构建 + 打包 + 上传 artifact」，是设计 11 §2 流水线中
 #    「release build → 产物 CSP 断言 → 安装包」这一段的可执行落点。
-# 2) **不做**签名、**不**创建 GitHub Release、**不**上传任何商店/下载站。
+# 2) **默认不签名**（未配置证书 secret 时保持 `--no-sign`）；配置
+#    `WINDOWS_SIGN_COMMAND` 或 `WINDOWS_CERT_PFX_BASE64` 后自动切到签名路径，
+#    并对 exe 与安装器做 `signtool verify /pa`。**不**创建 GitHub Release、**不**
+#    上传任何商店/下载站。
 #    原因：Windows 代码签名证书尚未采购（设计 11 §7「待决」）、发布渠道口径
 #    未定（方案 §11.5 仅锁"统一下载站"）、更新源与密钥托管待 OQ-06。
 #    未签名产物只可用于内部验证，**不得对外分发**（ADR-0002 §4①：手工/非
 #    CI release 路径产物不得对外分发；本工作流的产物同样属于"未完成签名与
 #    发布检查清单"的中间物，见设计 11 §6）。
+#    ⚠️ 签名分支**尚未演练**（证书未采购）：首次启用时必须人工核对 UAC 主体、
+#    publisher 与证书 Subject 三者一致，并保留 verify 输出作为证据。
 # 3) 与 ci.yml **互不替代**：ci.yml 负责六 job 门禁（lint/deny/test/web/
 #    desktop/bench），本文件是独立工作流，不改动也不复用其 job 定义。
 #    发布前的门禁结论仍以 ci.yml 在该 commit 上的绿为准（设计 11 §6）。
@@ -97,19 +102,63 @@ jobs:
         run: python ../scripts/check_dist_csp.py
         working-directory: web
 
+      - name: 判定签名模式（secret 是否齐备）
+        id: sign
+        # 优先级：云签名命令 > PFX 导入 > 未签名。
+        # 未配置任何 secret 时保持原有的未签名路径，行为不变。
+        shell: pwsh
+        env:
+          SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
+          CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+        run: |
+          if ($env:SIGN_COMMAND) { "mode=command" >> $env:GITHUB_OUTPUT }
+          elseif ($env:CERT_PFX) { "mode=pfx" >> $env:GITHUB_OUTPUT }
+          else { "mode=none" >> $env:GITHUB_OUTPUT }
+
       - name: 打包（Tauri release build + NSIS 安装包）
-        # --ci 关闭交互式提示（CI 环境无 TTY）；--no-sign 明示不签名——
-        # 证书未采购（设计 11 §3/§7），显式关闭也可防止将来环境里出现证书时
-        # 被意外用上（签名口径须随发布流程单独评审）。
-        # bundle 目标由 src-tauri/tauri.conf.json 的 bundle.targets 决定（当前仅 nsis）。
-        # release profile 硬化（strip/lto/codegen-units/panic=abort）见
-        # src-tauri/Cargo.toml 的 [profile.release] 与 ADR-0002。
-        # 单靠 strip=symbols 只清符号表，MSVC 仍写 CodeView 的 RSDS/PDB 路径；
-        # 实测 `-C link-arg=/DEBUG:NONE` 后两者都消失。只在 release 构建路径
-        # 设置，不改开发构建的链接行为。
+        # 签名模式下用 `TAURI_CONFIG` 注入 bundle.windows 的签名配置，不改
+        # tauri.conf.json——避免把证书指纹/签名命令写进仓库。
+        # 未签名模式保持 `--no-sign`，并打印不得对外分发的警告（ADR-0002 §4）。
+        # 注意：签名分支尚未演练（无证书）；首次启用时须核对 exe 与安装器都已签、
+        #       signtool verify 通过、UAC 显示的主体与 publisher 一致。
+        shell: pwsh
         env:
           RUSTFLAGS: -C link-arg=/DEBUG:NONE
-        run: pnpm tauri build --ci --no-sign
+          SIGN_MODE: ${{ steps.sign.outputs.mode }}
+          SIGN_COMMAND: ${{ secrets.WINDOWS_SIGN_COMMAND }}
+          CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          TIMESTAMP_URL: ${{ secrets.WINDOWS_TIMESTAMP_URL }}
+        run: |
+          $config = $null
+          if ($env:SIGN_MODE -eq "command") {
+            if (-not $env:TIMESTAMP_URL) { throw "签名模式缺少 WINDOWS_TIMESTAMP_URL：时间戳是证书过期后仍可验证的前提" }
+            $config = @{ bundle = @{ windows = @{
+              signCommand = $env:SIGN_COMMAND
+              digestAlgorithm = "sha256"
+              timestampUrl = $env:TIMESTAMP_URL
+            } } }
+          } elseif ($env:SIGN_MODE -eq "pfx") {
+            if (-not $env:TIMESTAMP_URL) { throw "签名模式缺少 WINDOWS_TIMESTAMP_URL：时间戳是证书过期后仍可验证的前提" }
+            $pfx = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:CERT_PFX_BASE64))
+            $secure = ConvertTo-SecureString -String $env:CERT_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $secure
+            Remove-Item $pfx -Force
+            $config = @{ bundle = @{ windows = @{
+              certificateThumbprint = $cert.Thumbprint
+              digestAlgorithm = "sha256"
+              timestampUrl = $env:TIMESTAMP_URL
+            } } }
+          }
+          if ($null -ne $config) {
+            $env:TAURI_CONFIG = ($config | ConvertTo-Json -Depth 8 -Compress)
+            Write-Host "签名模式：$env:SIGN_MODE"
+            pnpm tauri build --ci
+          } else {
+            Write-Warning "未配置签名 secret：产物未签名，仅限内部验证，不得对外分发（ADR-0002 §4）"
+            pnpm tauri build --ci --no-sign
+          }
 
       # ADR-0002 §3：加固要求必须机器验收，不能只靠 profile 配了就认为生效。
       # 断言符号表已剥离、CodeView 调试信息不留、授权关键字符串不落明文；
@@ -118,7 +167,28 @@ jobs:
         shell: pwsh
         run: python scripts/check_release_artifact.py --binary src-tauri/target/release/batchdesk-desktop.exe
 
-      - name: 生成校验和（不含签名）
+      - name: 签名验签（仅签名模式）
+        if: steps.sign.outputs.mode != 'none'
+        shell: pwsh
+        # 只判「有签名」不够：证书过期后仍需可验证，所以必须校验时间戳；
+        # 链与吊销状态交给 signtool verify /pa。
+        run: |
+          $signtool = (Get-Command signtool.exe -ErrorAction SilentlyContinue).Source
+          if (-not $signtool) {
+            $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          }
+          if (-not $signtool) { throw "signtool.exe not found on the runner" }
+          $exe = "src-tauri/target/release/batchdesk-desktop.exe"
+          $installer = Get-ChildItem "src-tauri/target/release/bundle/nsis/*.exe" | Select-Object -First 1
+          if (-not $installer) { throw "installer not found" }
+          foreach ($file in @($exe, $installer.FullName)) {
+            python scripts/check_release_artifact.py --binary $file --require-signature
+            & $signtool verify /pa /v $file
+            if ($LASTEXITCODE -ne 0) { throw "signature verification failed: $file" }
+          }
+
+      - name: 生成校验和
         # 设计 11 §2 的产物清单含 checksums；签名与清单验签不在本工作流
         # （证书与密钥托管未定，OQ-06/设计 11 §3）。
         shell: pwsh
